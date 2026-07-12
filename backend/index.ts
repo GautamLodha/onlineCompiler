@@ -1,18 +1,30 @@
-// console.log("Hello via Bun!");
+
 import express from 'express';
-import redis from 'redis';
-
-const client = redis.createClient();
-client.connect()
-
+import { problemQueue } from './queue';
+import cors from 'cors'
 const app = express()
-
+app.use(cors());
 app.use(express.json());
 
-app.post('/submission',(req,res)=>{
-    const {userId,questionId,code,language} = req.body;
-    client.lPush('problems',JSON.stringify({userId,questionId,code,language}))
-    res.json({message : "processing"})
+app.post('/api/problems',async (req,res)=>{
+    const {code,language,input} = req.body;
+    const job = await problemQueue.add('problems',{
+        code,language,input
+    })
+    res.status(200).json({jobId : job.id});
 })
 
-app.listen(3000);
+app.get('/api/problems/:jobId',async (req,res)=>{
+    const job = await problemQueue.getJob(req.params.jobId);
+    if(!job){
+        return res.status(404).json({ error: 'Job not found' });
+    }
+    const state = await job.getState()
+    return res.json({
+        jobId : job.id,
+        state : state,
+        result : job.returnvalue ?? null
+    })
+})
+
+app.listen(4000);
