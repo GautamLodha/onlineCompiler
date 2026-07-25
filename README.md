@@ -23,9 +23,9 @@ This project lets users write and run code in the browser across 4 languages. Su
 ```mermaid
 flowchart LR
     U[👤 User] -->|Writes code, hits Run| FE[Frontend<br/>React UI]
-    FE -->|POST /run| BE[Backend API<br/>Node.js / Bun]
+    FE -->|POST /run| BE[Backend API<br/>Bun + Express]
     BE -->|Enqueues job| Q[(Redis Queue<br/>BullMQ)]
-    Q -->|Job picked up| W[Worker Process<br/>Node.js / Bun]
+    Q -->|Job picked up| W[Worker Process<br/>Bun]
     W -->|Writes code to<br/>temp job folder| FS[(Host Filesystem<br/>worker/code/&lt;jobId&gt;)]
     W -->|Spawns container<br/>via Dockerode| DC[🐳 Docker Container<br/>Isolated Sandbox]
     FS -->|Bind mount| DC
@@ -59,9 +59,9 @@ flowchart LR
 | Layer | Technology |
 |---|---|
 | Frontend | React (code editor UI) |
-| Backend API | Node.js / Bun |
+| Backend API | Bun runtime + Express.js |
 | Queue | Redis + BullMQ |
-| Worker | Node.js / Bun |
+| Worker | Bun runtime |
 | Sandboxing | Docker + Dockerode |
 | Languages Supported | C++ (g++), Java (JDK 17), Python 3, JavaScript (Node.js) |
 
@@ -71,7 +71,7 @@ flowchart LR
 
 ```
 onlineCompiler/
-├── backend/          # Express/Bun API — receives code, enqueues job via BullMQ
+├── backend/          # Bun + Express API — receives code, enqueues job via BullMQ
 │   ├── index.ts
 │   ├── queue.ts
 │   └── package.json
