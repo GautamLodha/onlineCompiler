@@ -6,9 +6,8 @@ A web-based online code compiler and executor supporting **C++, Java, Python, an
 
 ## 🎥 Demo Video
 
-> _[Video will be added here]_
 
-`https://github.com/user-attachments/assets/b96de7d2-316a-4d5b-b023-42e543f1b187`
+https://github.com/user-attachments/assets/b96de7d2-316a-4d5b-b023-42e543f1b187
 
 ---
 
