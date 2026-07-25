@@ -1,127 +1,96 @@
 import { Worker } from "bullmq";
-import { spawn } from "child_process";
 import fs from "fs";
 import path from "path";
+import { runInContainer } from "./dockerRunner";
 
 const codeDir = path.join(__dirname, "code");
 if (!fs.existsSync(codeDir)) {
   fs.mkdirSync(codeDir, { recursive: true });
 }
 
-const TIMEOUT_MS = 5000;
-
-function runCommand(
-  command: string,
-  args: string[],
-  input: string = "",
-  timeoutMs = TIMEOUT_MS
-): Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean }> {
-  return new Promise((resolve) => {
-    const proc = spawn(command, args);
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      proc.kill("SIGKILL");
-    }, timeoutMs);
-
-    if (input) proc.stdin.write(input);
-    proc.stdin.end();
-
-    proc.stdout.on("data", (chunk) => (stdout += chunk.toString()));
-    proc.stderr.on("data", (chunk) => (stderr += chunk.toString()));
-
-    proc.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ stdout, stderr, code, timedOut });
-    });
-
-    proc.on("error", (err) => {
-      clearTimeout(timer);
-      resolve({ stdout, stderr: err.message, code: -1, timedOut: false });
-    });
-  });
+function makeJobDir(jobId: string): string {
+  const dir = path.join(codeDir, jobId);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.chmodSync(dir, 0o777); // container's non-root user (uid 1000) needs write access
+  return dir;
 }
 
-function cleanup(paths: string[]) {
-  for (const p of paths) {
-    fs.rm(p, { recursive: true, force: true }, () => {}); // recursive: true handles Java's folder case
-  }
+function cleanup(dir: string) {
+  fs.rm(dir, { recursive: true, force: true }, () => { });
+}
+
+function readIfExists(filePath: string): string {
+  return fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8") : "";
 }
 
 const worker = new Worker(
   "problems",
   async (job) => {
     const { code, language, input } = job.data;
-    const jobId = job.id;
+    const jobId = String(job.id);
+    const jobDir = makeJobDir(jobId);
 
-    if (language === "js") {
-      const filePath = path.join(codeDir, `${jobId}.js`);
-      fs.writeFileSync(filePath, code);
+    try {
+      if (language === "python") {
+        fs.writeFileSync(path.join(jobDir, "main.py"), code);
+        const result = await runInContainer(
+          jobDir,
+          ["sh", "-c", input ? "python3 main.py < input.txt" : "python3 main.py"],
+          input
+        );
 
-      const result = await runCommand("node", [filePath], input);
-      cleanup([filePath]);
-
-      if (result.timedOut) return { status: "timeout", error: "Execution took too long" };
-      if (result.code !== 0) return { status: "runtime_error", error: result.stderr };
-      return { status: "success", output: result.stdout };
-    }
-
-    if (language === "python") {
-      const filePath = path.join(codeDir, `${jobId}.py`);
-      fs.writeFileSync(filePath, code);
-
-      const result = await runCommand("python3", [filePath], input);
-      cleanup([filePath]);
-
-      if (result.timedOut) return { status: "timeout", error: "Execution took too long" };
-      if (result.code !== 0) return { status: "runtime_error", error: result.stderr };
-      return { status: "success", output: result.stdout };
-    }
-
-    if (language === "c++") {
-      const sourcePath = path.join(codeDir, `${jobId}.cpp`);
-      const outputPath = path.join(codeDir, `${jobId}_bin`);
-      fs.writeFileSync(sourcePath, code);
-
-      const compileResult = await runCommand("g++", [sourcePath, "-o", outputPath]);
-      if (compileResult.code !== 0) {
-        cleanup([sourcePath, outputPath]);
-        return { status: "compile_error", error: compileResult.stderr };
+        if (result.timedOut) return { status: "timeout", error: "Execution took too long" };
+        if (result.code !== 0) return { status: "runtime_error", error: result.stderr };
+        return { status: "success", output: result.stdout };
       }
 
-      const runResult = await runCommand(outputPath, [], input);
-      cleanup([sourcePath, outputPath]);
+      if (language === "c++") {
+        fs.writeFileSync(path.join(jobDir, "main.cpp"), code);
+        const runCmd = input
+          ? "g++ main.cpp -o main -O2 2> compile_err.log && ./main < input.txt"
+          : "g++ main.cpp -o main -O2 2> compile_err.log && ./main";
+        const result = await runInContainer(jobDir, ["sh", "-c", runCmd], input);
 
-      if (runResult.timedOut) return { status: "timeout", error: "Execution took too long" };
-      if (runResult.code !== 0) return { status: "runtime_error", error: runResult.stderr };
-      return { status: "success", output: runResult.stdout };
-    }
+        const compileErr = readIfExists(path.join(jobDir, "compile_err.log"));
+        if (compileErr.trim() && result.code !== 0) {
+          return { status: "compile_error", error: compileErr };
+        }
 
-    if (language === "java") {
-      const jobDir = path.join(codeDir, jobId);
-      fs.mkdirSync(jobDir, { recursive: true });
-
-      const sourcePath = path.join(jobDir, "Main.java");
-      fs.writeFileSync(sourcePath, code);
-
-      const compileResult = await runCommand("javac", [sourcePath]);
-      if (compileResult.code !== 0) {
-        cleanup([jobDir]);
-        return { status: "compile_error", error: compileResult.stderr };
+        if (result.timedOut) return { status: "timeout", error: "Execution took too long" };
+        if (result.code !== 0) return { status: "runtime_error", error: result.stderr };
+        return { status: "success", output: result.stdout };
       }
 
-      const runResult = await runCommand("java", ["-cp", jobDir, "Main"], input);
-      cleanup([jobDir]);
+      if (language === "java") {
+        fs.writeFileSync(path.join(jobDir, "Main.java"), code);
+        const runCmd = input
+          ? "javac Main.java 2> compile_err.log && java Main < input.txt"
+          : "javac Main.java 2> compile_err.log && java Main";
+        const result = await runInContainer(jobDir, ["sh", "-c", runCmd], input);
 
-      if (runResult.timedOut) return { status: "timeout", error: "Execution took too long" };
-      if (runResult.code !== 0) return { status: "runtime_error", error: runResult.stderr };
-      return { status: "success", output: runResult.stdout };
+        const compileErr = readIfExists(path.join(jobDir, "compile_err.log"));
+        if (compileErr.trim() && result.code !== 0) {
+          return { status: "compile_error", error: compileErr };
+        }
+
+        if (result.timedOut) return { status: "timeout", error: "Execution took too long" };
+        if (result.code !== 0) return { status: "runtime_error", error: result.stderr };
+        return { status: "success", output: result.stdout };
+      }
+      if (language === "js") {
+        fs.writeFileSync(path.join(jobDir, "main.js"), code);
+        const runCmd = input ? "node main.js < input.txt" : "node main.js";
+        const result = await runInContainer(jobDir, ["sh", "-c", runCmd], input);
+      
+        if (result.timedOut) return { status: "timeout", error: "Execution took too long" };
+        if (result.code !== 0) return { status: "runtime_error", error: result.stderr };
+        return { status: "success", output: result.stdout };
+      }
+
+      throw new Error(`Unsupported language: ${language}`);
+    } finally {
+      cleanup(jobDir);
     }
-
-    throw new Error(`Unsupported language: ${language}`);
   },
   { connection: { host: "127.0.0.1", port: 6379 }, concurrency: 1 }
 );
